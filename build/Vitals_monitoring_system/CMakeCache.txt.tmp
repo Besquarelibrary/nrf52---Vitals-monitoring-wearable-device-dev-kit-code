@@ -23,6 +23,9 @@ APPLICATION_CONFIG_DIR:PATH=C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system
 //Application Source Directory
 APPLICATION_SOURCE_DIR:PATH=C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system
 
+//Mbed TLS folder
+ARM_MBEDTLS_PATH:STRING=C:/ncs/v2.9.1/modules/crypto/mbedtls
+
 //Selected board
 BOARD:STRING=nrf52dk/nrf52832
 
@@ -323,6 +326,24 @@ DTC:FILEPATH=C:/ncs/toolchains/b620d30767/opt/bin/dtc.exe
 // dts2.overlay"
 DTC_OVERLAY_FILE:STRING=C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system/nrf52dk_nrf52832.overlay
 
+//Use to ensure we add links only once
+EXTERNAL_CRYPTO_CORE_HANDLED_PSA_CRYPTO_CONFIG:BOOL=False
+
+//Use to ensure we add links only once
+EXTERNAL_CRYPTO_CORE_HANDLED_PSA_CRYPTO_LIBRARY_CONFIG:BOOL=False
+
+//Use to ensure we add links only once
+EXTERNAL_CRYPTO_CORE_HANDLED_PSA_INTERFACE:BOOL=False
+
+//Use to ensure we add links only once
+EXTERNAL_CRYPTO_CORE_HANDLED_TFM_API_NS:BOOL=False
+
+//Use to ensure we add links only once
+EXTERNAL_CRYPTO_CORE_HANDLED_TFM_PSA_ROT_PARTITION_CRYPTO:BOOL=False
+
+//Use to ensure we add links only once
+EXTERNAL_CRYPTO_CORE_HANDLED_TFM_SPRT:BOOL=False
+
 //No help, variable specified on the command line.
 EXTRA_KCONFIG_TARGETS:UNINITIALIZED=
 
@@ -347,8 +368,17 @@ GPERF:FILEPATH=C:/ncs/toolchains/b620d30767/opt/bin/gperf.exe
 //Path to a program.
 IMGTOOL:FILEPATH=C:/ncs/toolchains/b620d30767/opt/bin/Scripts/imgtool.exe
 
-//NRFXLIB root directory
-NRFXLIB_DIR:PATH=C:/ncs/v2.9.1/nrfxlib
+//Mbed TLS Config file
+MBEDTLS_CONFIG_FILE:STRING=nrf-config.h
+
+//PSA crypto config file (PSA_WANT)
+MBEDTLS_PSA_CRYPTO_CONFIG_FILE:STRING=nrf-psa-crypto-config.h
+
+//PSA crypto config file (PSA_NEED)
+MBEDTLS_PSA_CRYPTO_USER_CONFIG_FILE:STRING=nrf-psa-crypto-user-config.h
+
+//nrfxlib folder
+NRFXLIB_DIR:STRING=C:/ncs/v2.9.1/nrfxlib
 
 //nrfx Directory
 NRFX_DIR:PATH=C:/ncs/v2.9.1/modules/hal/nordic/nrfx
@@ -356,8 +386,14 @@ NRFX_DIR:PATH=C:/ncs/v2.9.1/modules/hal/nordic/nrfx
 //NCS root directory
 NRF_DIR:PATH=C:/ncs/v2.9.1/nrf
 
+//nrf_security root folder
+NRF_SECURITY_ROOT:STRING=C:/ncs/v2.9.1/nrf/subsys/nrf_security
+
 //The directory containing a CMake configuration file for NcsToolchain.
 NcsToolchain_DIR:PATH=C:/ncs/toolchains/b620d30767/cmake
+
+//oberon-psa-core folder
+OBERON_PSA_CORE_PATH:STRING=C:/ncs/v2.9.1/modules/crypto/oberon-psa-crypto
 
 //Path to a program.
 OPENOCD:FILEPATH=OPENOCD-NOTFOUND
@@ -370,6 +406,15 @@ PROTOBUF_PROTOC_EXECUTABLE:STRING=C:/Program Files/CMake/bin/cmake.exe;-E;env;PA
 
 //NCS Toolchain protoc
 PROTOC:STRING=C:/Program Files/CMake/bin/cmake.exe;-E;env;PATH=C:\ncs\toolchains\b620d30767\opt\bin\;C:\Program Files (x86)\Common Files\Oracle\Java\javapath\;C:\WINDOWS\system32\;C:\WINDOWS\;C:\WINDOWS\System32\Wbem\;C:\WINDOWS\System32\WindowsPowerShell\v1.0\;C:\WINDOWS\System32\OpenSSH\;C:\Program Files\dotnet\;C:\Program Files\Java\jdk1.8.0_202\bin\;C:\Program Files\Git\cmd\;C:\Program Files\CMake\bin\;C:\Program Files\Nordic Semiconductor\nrf-command-line-tools\bin\;C:\Users\saile\AppData\Local\Programs\Python\Python38\Scripts\;C:\Users\saile\AppData\Local\Programs\Python\Python38\;C:\Users\saile\AppData\Local\Microsoft\WindowsApps\;C:\Program Files\Java\jdk1.8.0_202\bin\;C:\MinGW\bin\;C:\Users\saile\AppData\Local\Programs\Microsoft VS Code\bin\;C:\Users\saile\AppData\Local\Microsoft\WinGet\Links\;C:\Program Files (x86)\Nmap\;c:\Users\saile\.vscode\extensions\ms-python.debugpy-2025.10.0-win32-x64\bundled\scripts\noConfigScripts;C:/ncs/toolchains/b620d30767/opt/nanopb/generator-bin/protoc.exe
+
+//Path used for generated PSA crypto configuratiosn for the interface
+PSA_CRYPTO_CONFIG_INTERFACE_PATH:STRING=C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system/build/Vitals_monitoring_system/generated/interface_nrf_security_psa
+
+//Path used for generated PSA crypto for library builds
+PSA_CRYPTO_CONFIG_LIBRARY_PATH:STRING=C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system/build/Vitals_monitoring_system/generated/library_nrf_security_psa
+
+//Enable building PSA core externally
+PSA_CRYPTO_EXTERNAL_CORE:BOOL=ON
 
 //Path to a program.
 PUNCOVER:FILEPATH=PUNCOVER-NOTFOUND
@@ -576,7 +621,7 @@ CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: CMAKE_NM
 CMAKE_NM-ADVANCED:INTERNAL=1
 //number of local generators
-CMAKE_NUMBER_OF_MAKEFILES:INTERNAL=182
+CMAKE_NUMBER_OF_MAKEFILES:INTERNAL=194
 //ADVANCED property for variable: CMAKE_OBJCOPY
 CMAKE_OBJCOPY-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: CMAKE_OBJDUMP

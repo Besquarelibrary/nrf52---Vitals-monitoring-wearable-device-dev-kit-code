@@ -1,4 +1,3 @@
-
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/sys/printk.h>
@@ -23,88 +22,88 @@
 #include "ws2812.h"
 #include "button.h"
 #include "gpio.h"
-
 #include <nrfx_saadc.h>
+#include <psa/crypto.h>
 
 #define I2C_NODE DT_NODELABEL(i2c0)
 #define GPIO_PIN 16
 #define CHARGING_GPIO_PIN 7
 #define CHARGING_GPIO_FLAGS (GPIO_INPUT | GPIO_INT_EDGE_RISING)
-
 #define BATCH_SIZE 25
 #define MSGQ_SIZE 110
 #define BT_ATT_MTU_DEFAULT 23
 #define FORMAT_BATCH_SIZE 6
 #define MAX_LINE_BUF 256
 #define WAKEUP_INTERVAL_MS 60000
-
 #define MAX_SAMPLES 12000
-
-#define I2C_MUTEX_TIMEOUT  K_MSEC(5)  // Max wait time for I2C access
-
+#define I2C_MUTEX_TIMEOUT  K_MSEC(5)
 LOG_MODULE_REGISTER(main);
-
 #define LFS_MOUNT_POINT "/lfs"
+#define AES_KEY_SIZE 16  // 128-bit key
+
+/* Crypto defines (same as Nordic sample) */
+#define AES_CCM_KEY_BITS      128
+#define AES_CCM_NONCE_SIZE    13
+#define AES_CCM_TAG_LENGTH    16
+#define ENCBINBUFSIZE         (MAX_LINE_BUF + AES_CCM_NONCE_SIZE + AES_CCM_TAG_LENGTH)
+#define ENCB64BUFSIZE         ((ENCBINBUFSIZE * 4 / 3) + 8)  // Extra room for base64
+
+
+// Example fixed AES key (change to your secure key)
+static const uint8_t fixed_aes_key[AES_KEY_SIZE] = {
+    0x01, 0x02, 0x03, 0x04,
+    0x05, 0x06, 0x07, 0x08,
+    0x09, 0x0a, 0x0b, 0x0c,
+    0x0d, 0x0e, 0x0f, 0x10
+};
+
+static psa_key_id_t aesccmkey = 0;
 
 /* --- global flash device binding --- */
 static const struct device *flash_dev;
 
-/* --- LittleFS callbacks (use Zephyr flash API) --- */
+/* --- LittleFS callbacks --- */
 int w25q16_read(const struct lfs_config *c, lfs_block_t block,
-                lfs_off_t off, void *buffer, lfs_size_t size)
+    lfs_off_t off, void *buffer, lfs_size_t size)
 {
     off_t addr = (off_t)block * c->block_size + off;
     return flash_read(flash_dev, addr, buffer, size);
 }
-
 int w25q16_prog(const struct lfs_config *c, lfs_block_t block,
-                lfs_off_t off, const void *buffer, lfs_size_t size)
+    lfs_off_t off, const void *buffer, lfs_size_t size)
 {
     off_t addr = (off_t)block * c->block_size + off;
     return flash_write(flash_dev, addr, buffer, size);
 }
-
 int w25q16_erase(const struct lfs_config *c, lfs_block_t block)
 {
     off_t addr = (off_t)block * c->block_size;
     return flash_erase(flash_dev, addr, c->block_size);
 }
-
 int w25q16_sync(const struct lfs_config *c)
 {
     ARG_UNUSED(c);
-    /* No-op for SPI NOR */
     return 0;
 }
 
-/* --- buffers for LittleFS runtime config --- */
 static uint8_t read_buffer[256];
 static uint8_t prog_buffer[256];
 static uint32_t lookahead_buffer[32 / sizeof(uint32_t)];
 
-/* --- lfs config (4KB blocks, 2MB total) --- */
 static struct lfs_config littlefs_cfg = {
     .read = w25q16_read,
     .prog = w25q16_prog,
     .erase = w25q16_erase,
     .sync = w25q16_sync,
-
-    .read_size  = 256,
-    .prog_size  = 256,
-    .block_size = 4096,
-    .block_count = 512, /* 2MB / 4KB = 512 */
-
-    .cache_size = 256,
-    .lookahead_size = 32,
-
+    .read_size  = 256, .prog_size  = 256, .block_size = 4096,
+    .block_count = 512,
+    .cache_size = 256, .lookahead_size = 32,
     .block_cycles = 512,
-
     .read_buffer = read_buffer,
     .prog_buffer = prog_buffer,
     .lookahead_buffer = lookahead_buffer,
 };
 
-/* --- Zephyr FS wrappers --- */
 static struct fs_littlefs littlefs_data;
 static struct fs_mount_t littlefs_mnt = {
     .type = FS_LITTLEFS,
@@ -122,7 +121,6 @@ static void check_storage_usage(void)
         uint32_t total = stat.f_blocks * stat.f_frsize;
         uint32_t free  = stat.f_bfree  * stat.f_frsize;
         uint32_t used  = total - free;
-
         LOG_INF("===== Storage Info =====");
         LOG_INF("Total: %u bytes", total);
         LOG_INF("Used : %u bytes", used);
@@ -145,27 +143,21 @@ extern struct k_mutex notify_buf_mutex;
 extern volatile bool notify_enabled_ppg;
 extern volatile bool notify_enabled_temp;
 extern volatile bool notify_enabled_accel;
-
 extern struct bt_conn *current_conn;
 extern const struct bt_gatt_service_static sensor_svc;
 extern const struct bt_gatt_attr *ppg_char_attr;
 extern const struct bt_gatt_attr *temp_char_attr;
 extern const struct bt_gatt_attr *accel_char_attr;
-
 static lis3dh_sensor_t lis3dh_dev;
-
 extern struct k_work ble_disconnect_work;
 extern void ble_disconnect_work_handler(struct k_work *work);
 
 /* Synchronization for end-of-collection and completion */
-static K_SEM_DEFINE(collection_sem, 0, 1); /* given by sensor when final temp enqueued */
-static K_SEM_DEFINE(done_sem, 0, 1);       /* given by printer when finished */
-static K_SEM_DEFINE(ble_done_sem, 0, 1);       /* given by BLE Thread when finished */
-
+static K_SEM_DEFINE(collection_sem, 0, 1);
+static K_SEM_DEFINE(done_sem, 0, 1);
+static K_SEM_DEFINE(ble_done_sem, 0, 1);
 static volatile bool collection_done = false;
 
-
-// Custom timegm() replacement (UTC time -> timestamp)
 time_t custom_timegm(struct tm *tm) {
     static const int days_in_month[] = {
         31, 28, 31, 30, 31, 30,
@@ -213,15 +205,12 @@ uint64_t parse_timestamp_ms(const char *timestamp_str) {
     return ((uint64_t)seconds * 1000) + ms;
 }
 
-/* local helper: safe msgq count get (atomic-ish) */
 static inline size_t msgq_used_count_kmsgq(struct k_msgq *q)
 {
     return k_msgq_num_used_get(q);
 }
-
 const struct device *i2c_dev = DEVICE_DT_GET(I2C_NODE);
 
-/* --- sensor thread: collects PPG and ACCEL up to MAX_SAMPLES each, then reads TEMP once --- */
 void sensor_thread(void *p1, void *p2, void *p3)
 {
     uint16_t a_cnt=0, p_cnt=0;
@@ -485,333 +474,402 @@ static struct k_thread printer_thread_data;
 extern void format_timestamp(uint64_t ts_ms, char *buf, size_t buf_len);
 extern uint64_t get_timestamp_ms(void);
 
-K_THREAD_STACK_DEFINE(ble_tx_stack, 1536);
+K_THREAD_STACK_DEFINE(ble_tx_stack, 2048);
 static struct k_thread ble_tx_thread_data;
 
 
-static int stream_file_over_ble(const char *path,
-                                const struct bt_gatt_attr *attr,
-                                volatile bool *notify_enabled_flag)
+// ------- PSA CRYPTO HELPERS AND ENCRYPTION LOGIC --------
+
+// Init PSA crypto and AES-CCM key (Nordic sample logic)
+// static int initpsaandkey(void)
+// {
+//     psa_status_t st;
+//     st = psa_crypto_init();
+//     if (st != PSA_SUCCESS) {
+//         printk("[CRYPTO] psa_crypto_init failed: %d\n", (int)st);
+//         return -1;
+//     }
+//     psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+//     psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_ENCRYPT | PSA_KEY_USAGE_DECRYPT);
+//     psa_set_key_type(&attr, PSA_KEY_TYPE_AES);
+//     psa_set_key_bits(&attr, AES_CCM_KEY_BITS);
+//     psa_set_key_lifetime(&attr, PSA_KEY_LIFETIME_PERSISTENT);
+//     psa_set_key_algorithm(&attr, PSA_ALG_CCM);
+//     st = psa_generate_key(&attr, &aesccmkey);
+//     psa_reset_key_attributes(&attr);
+//     if (st != PSA_SUCCESS) {
+//         printk("[CRYPTO] psa_generate_key failed: %d\n", (int)st);
+//         return -1;
+//     }
+//     printk("[CRYPTO] AES-CCM key generated (volatile)\n");
+//     return 0;
+// }
+
+static int initpsaandkey(void)
+{
+    psa_status_t st;
+
+    st = psa_crypto_init();
+    if (st != PSA_SUCCESS) {
+        printk("[CRYPTO] psa_crypto_init failed: %d\n", (int)st);
+        return -1;
+    }
+
+    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+
+    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_ENCRYPT | PSA_KEY_USAGE_DECRYPT);
+    psa_set_key_type(&attr, PSA_KEY_TYPE_AES);
+    psa_set_key_bits(&attr, AES_CCM_KEY_BITS);
+    psa_set_key_lifetime(&attr, PSA_KEY_LIFETIME_VOLATILE);
+    psa_set_key_algorithm(&attr, PSA_ALG_CCM);
+
+    st = psa_import_key(&attr, fixed_aes_key, sizeof(fixed_aes_key), &aesccmkey);
+
+    psa_reset_key_attributes(&attr);
+
+    if (st != PSA_SUCCESS) {
+        printk("[CRYPTO] psa_import_key failed: %d\n", (int)st);
+        return -1;
+    }
+
+    printk("[CRYPTO] AES-CCM key imported (fixed key)\n");
+    return 0;
+}
+
+static void psadestroykeyifset(void)
+{
+    if (aesccmkey != 0) {
+        psa_destroy_key(aesccmkey);
+        aesccmkey = 0;
+    }
+}
+// Simple base64 encoder (for encrypted payloads)
+static const char b64table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static size_t base64encode(const uint8_t *in, size_t inlen, char *out, size_t outsize)
+{
+    size_t i = 0, o = 0;
+    while (i < inlen) {
+        uint32_t a = i < inlen ? in[i++] : 0;
+        uint32_t b = i < inlen ? in[i++] : 0;
+        uint32_t c = i < inlen ? in[i++] : 0;
+        uint32_t triple = (a << 16) | (b << 8) | c;
+        if (o + 4 > outsize) return 0;
+        out[o++] = b64table[(triple >> 18) & 0x3F];
+        out[o++] = b64table[(triple >> 12) & 0x3F];
+        out[o++] = (i > inlen + 1) ? '=' : b64table[(triple >> 6) & 0x3F];
+        out[o++] = (i > inlen)    ? '=' : b64table[triple & 0x3F];
+    }
+    if (o < outsize) out[o] = 0;
+    return o;
+}
+
+static int aesccmencryptandprependnonce(const uint8_t *plaintext, size_t len, uint8_t *outbin, size_t outbinsz, uint8_t *outnonce, size_t noncesz)
+{
+    psa_status_t st;
+    size_t ctandtaglen = 0;
+
+    printk("[DEBUG] aesccmencryptandprependnonce called\n");
+    printk("[DEBUG] Plaintext length: %zu\n", len);
+    printk("[DEBUG] Output bin size: %zu\n", outbinsz);
+    printk("[DEBUG] Nonce buffer size: %zu\n", noncesz);
+
+    if (noncesz != AES_CCM_NONCE_SIZE) {
+        printk("[ERROR] Invalid nonce size. Expected %d got %zu\n", AES_CCM_NONCE_SIZE, noncesz);
+        return -1;
+    }
+
+    st = psa_generate_random(outnonce, noncesz);
+    if (st != PSA_SUCCESS) {
+        printk("[ERROR] psa_generate_random failed with code: %d\n", (int)st);
+        return -1;
+    }
+
+    printk("[DEBUG] Generated nonce: ");
+    for (int i = 0; i < noncesz; i++) {
+        printk("%02x ", outnonce[i]);
+    }
+    printk("\n");
+
+    if (len + AES_CCM_TAG_LENGTH > outbinsz) {
+        printk("[ERROR] Output buffer too small. Need %zu, have %zu\n", len + AES_CCM_TAG_LENGTH, outbinsz);
+        return -1;
+    }
+
+    if (aesccmkey == 0) {
+        printk("[ERROR] AES key handle invalid (0)\n");
+        return -1;
+    }
+
+    st = psa_aead_encrypt(aesccmkey, PSA_ALG_CCM, outnonce, noncesz,
+                         NULL, 0, plaintext, len, outbin, outbinsz,
+                         &ctandtaglen);
+    if (st != PSA_SUCCESS) {
+        printk("[ERROR] psa_aead_encrypt failed with code: %d\n", (int)st);
+        return -1;
+    }
+
+    printk("[DEBUG] Encryption successful, ciphertext+tag length: %zu\n", ctandtaglen);
+
+    return (int)ctandtaglen;
+}
+
+// Encrypt & base64 encode line: returns base64 string length or -1
+static int encryptandbase64line(const char *line, char *outb64, size_t outb64sz)
+{
+    uint8_t binbuf[ENCBINBUFSIZE];
+    uint8_t nonce[AES_CCM_NONCE_SIZE];
+    size_t linelen = strlen(line);
+    printk("[DEBUG] encryptandbase64line called, input len: %zu\n", linelen);
+    if (linelen == 0 || linelen > MAX_LINE_BUF) return -1;
+    int ctlen = aesccmencryptandprependnonce((uint8_t*)line, linelen,
+        binbuf + AES_CCM_NONCE_SIZE, sizeof(binbuf) - AES_CCM_NONCE_SIZE,
+        nonce, sizeof(nonce));
+    if (ctlen <= 0) return -1;
+    // Prepend nonce to binary output
+    memcpy(binbuf, nonce, AES_CCM_NONCE_SIZE);
+    size_t totalbin = AES_CCM_NONCE_SIZE + ctlen;
+    size_t b64len = base64encode(binbuf, totalbin, outb64, outb64sz);
+    if (b64len == 0) return -1;
+    return (int)b64len;
+}
+
+// -------- STREAM FILE OVER BLE WITH ENCRYPTION --------
+static int stream_file_over_ble(const char *path, const struct bt_gatt_attr *attr, volatile bool *notify_enabled_flag)
 {
     struct fs_file_t file;
     fs_file_t_init(&file);
-
     if (fs_open(&file, path, FS_O_READ) < 0) {
         printk("[BLE_TX] Failed to open file: %s\n", path);
         return -EIO;
     }
-
     size_t mtu = bt_gatt_get_mtu(current_conn);
     size_t max_payload_len = (mtu > 3) ? (mtu - 3) : 20;
-
     printk("[BLE_TX] Streaming file: %s (MTU=%u, payload=%u)\n",
            path, (unsigned int)mtu, (unsigned int)max_payload_len);
 
     char line_buf[MAX_LINE_BUF];
+    char encb64[ENCB64BUFSIZE];
     size_t offset, chunk_len;
-    int tries, rc;
+    int tries, rc, enclen;
 
-    if (strstr(path, "ppg_raw") || strstr(path, "accel_raw")) {
-        /* For PPG and ACCEL, read and format in batches */
-        
-        if (strstr(path, "ppg_raw")) {
-            PPGSample samples[FORMAT_BATCH_SIZE];
-            while (1) {
-                ssize_t bytes_read = fs_read(&file, samples, sizeof(PPGSample) * FORMAT_BATCH_SIZE);
-                if (bytes_read < 0) {
-                    printk("[BLE_TX] Read error: %d\n", (int)bytes_read);
-                    break;
-                }
-                if (bytes_read == 0) {
-                    break; // EOF
-                }
-                int count = bytes_read / sizeof(PPGSample);
-                int pos = 0;
-                pos += snprintk(line_buf + pos, MAX_LINE_BUF - pos, "PPG_BATCH:%d",patient_id);
-                for (int i = 0; i < count; i++) {
-                    pos += snprintk(line_buf + pos, MAX_LINE_BUF - pos,
-                                    "#%hu,%llu,%lx,%lx",
-                                    samples[i].ppg_sample_id,
-                                    (unsigned long long)samples[i].timestamp_ms,
-                                    (unsigned long)samples[i].channels[0],
-                                    (unsigned long)samples[i].channels[1]);
-                }
-                line_buf[pos] = '\0';
-                printk("%s\n",line_buf);
-                size_t line_len = strlen(line_buf);
-
-                offset = 0;
-                while (offset < line_len) {
-                    chunk_len = MIN(max_payload_len, line_len - offset);
-                    tries = 0;
-                    while (tries < 5) {
-                        rc = bt_gatt_notify(current_conn, attr, line_buf + offset, chunk_len);
-                        if (rc == 0) break;
-                        if (rc == -EAGAIN) {
-                            tries++;
-                            k_msleep(5);
-                            continue;
-                        }
-                        printk("[BLE_TX] notify failed (%s) rc=%d\n", path, rc);
-                        fs_close(&file);
-                        return rc;
-                    }
-                    offset += chunk_len;
-                    k_msleep(2);
-                }
+    if (strstr(path, "ppg_raw")) {
+        PPGSample samples[FORMAT_BATCH_SIZE];
+        while (1) {
+            ssize_t bytes_read = fs_read(&file, samples, sizeof(PPGSample) * FORMAT_BATCH_SIZE);
+            if (bytes_read < 0) { printk("[BLE_TX] Read error: %d\n", (int)bytes_read); break; }
+            if (bytes_read == 0) break;
+            int count = bytes_read / sizeof(PPGSample), pos = 0;
+            pos += snprintk(line_buf + pos, MAX_LINE_BUF - pos, "PPG_BATCH:%d", patient_id);
+            for (int i = 0; i < count; i++) {
+                pos += snprintk(line_buf + pos, MAX_LINE_BUF - pos,
+                                "#%hu,%llu,%lx,%lx",
+                                samples[i].ppg_sample_id,
+                                (unsigned long long)samples[i].timestamp_ms,
+                                (unsigned long)samples[i].channels[0],
+                                (unsigned long)samples[i].channels[1]);
             }
-        } else { /* accel_raw */
-            lis3dh_data_t samples[FORMAT_BATCH_SIZE];
-            while (1) {
-                ssize_t bytes_read = fs_read(&file, samples, sizeof(lis3dh_data_t) * FORMAT_BATCH_SIZE);
-                if (bytes_read < 0) {
-                    printk("[BLE_TX] Read error: %d\n", (int)bytes_read);
-                    break;
-                }
-                if (bytes_read == 0) {
-                    break; // EOF
-                }
-                int count = bytes_read / sizeof(lis3dh_data_t);
-                int pos = 0;
-                pos += snprintk(line_buf + pos, MAX_LINE_BUF - pos, "ACCEL_BATCH:%d",patient_id);
-                for (int i = 0; i < count; i++) {
-                    pos += snprintk(line_buf + pos, MAX_LINE_BUF - pos,
-                                    "#%hu,%llu,%d,%d,%d",
-                                    samples[i].accel_sample_id,
-                                    (unsigned long long)samples[i].timestamp_ms,
-                                    samples[i].data[0],
-                                    samples[i].data[1],
-                                    samples[i].data[2]);
-                }
-                line_buf[pos] = '\0';
-                printk("%s\n",line_buf);
-                size_t line_len = strlen(line_buf);
+            line_buf[pos] = '\0';
+            printk("%s\n", line_buf);
 
-                offset = 0;
-                while (offset < line_len) {
-                    chunk_len = MIN(max_payload_len, line_len - offset);
-                    tries = 0;
-                    while (tries < 5) {
-                        rc = bt_gatt_notify(current_conn, attr, line_buf + offset, chunk_len);
-                        if (rc == 0) break;
-                        if (rc == -EAGAIN) {
-                            tries++;
-                            k_msleep(5);
-                            continue;
-                        }
-                        printk("[BLE_TX] notify failed (%s) rc=%d\n", path, rc);
-                        fs_close(&file);
-                        return rc;
-                    }
-                    offset += chunk_len;
-                    k_msleep(2);
+            enclen = encryptandbase64line(line_buf, encb64, sizeof(encb64));
+            if (enclen <= 0) {
+                printk("[BLE_TX] encryption failed, fallback to plaintext\n");
+                strncpy(encb64, line_buf, sizeof(encb64)-1);
+                encb64[sizeof(encb64)-1] = 0;
+                enclen = strlen(encb64);
+            }
+            offset = 0;
+            while (offset < enclen) {
+                chunk_len = MIN(max_payload_len, enclen - offset);
+                tries = 0;
+                while (tries < 5) {
+                    rc = bt_gatt_notify(current_conn, attr, encb64 + offset, chunk_len);
+                    if (rc == 0) break;
+                    if (rc == -EAGAIN) { tries++; k_msleep(5); continue; }
+                    printk("[BLE_TX] notify failed (%s) rc=%d\n", path, rc);
+                    fs_close(&file); return rc;
                 }
+                offset += chunk_len; k_msleep(2);
+            }
+        }
+    } else if (strstr(path, "accel_raw")) {
+        lis3dh_data_t samples[FORMAT_BATCH_SIZE];
+        while (1) {
+            ssize_t bytes_read = fs_read(&file, samples, sizeof(lis3dh_data_t) * FORMAT_BATCH_SIZE);
+            if (bytes_read < 0) { printk("[BLE_TX] Read error: %d\n", (int)bytes_read); break; }
+            if (bytes_read == 0) break;
+            int count = bytes_read / sizeof(lis3dh_data_t), pos = 0;
+            pos += snprintk(line_buf + pos, MAX_LINE_BUF - pos, "ACCEL_BATCH:%d", patient_id);
+            for (int i = 0; i < count; i++) {
+                pos += snprintk(line_buf + pos, MAX_LINE_BUF - pos,
+                                "#%hu,%llu,%d,%d,%d",
+                                samples[i].accel_sample_id,
+                                (unsigned long long)samples[i].timestamp_ms,
+                                samples[i].data[0], samples[i].data[1], samples[i].data[2]);
+            }
+            line_buf[pos] = '\0';
+            printk("%s\n", line_buf);
+
+            enclen = encryptandbase64line(line_buf, encb64, sizeof(encb64));
+            if (enclen <= 0) {
+                printk("[BLE_TX] encryption failed, fallback to plaintext\n");
+                strncpy(encb64, line_buf, sizeof(encb64)-1);
+                encb64[sizeof(encb64)-1] = 0;
+                enclen = strlen(encb64);
+            }
+            offset = 0;
+            while (offset < enclen) {
+                chunk_len = MIN(max_payload_len, enclen - offset);
+                tries = 0;
+                while (tries < 5) {
+                    rc = bt_gatt_notify(current_conn, attr, encb64 + offset, chunk_len);
+                    if (rc == 0) break;
+                    if (rc == -EAGAIN) { tries++; k_msleep(5); continue; }
+                    printk("[BLE_TX] notify failed (%s) rc=%d\n", path, rc);
+                    fs_close(&file); return rc;
+                }
+                offset += chunk_len; k_msleep(2);
             }
         }
     } else if (strstr(path, "temp_raw")) {
-        /* For TEMP, read one sample at a time */
         TempSample temp;
         while (1) {
             ssize_t bytes_read = fs_read(&file, &temp, sizeof(TempSample));
-            if (bytes_read < 0) {
-                printk("[BLE_TX] Read error: %d\n", (int)bytes_read);
-                break;
-            }
-            if (bytes_read == 0) {
-                break; // EOF
-            }
+            if (bytes_read < 0) { printk("[BLE_TX] Read error: %d\n", (int)bytes_read); break; }
+            if (bytes_read == 0) break;
             int pos = 0;
-            pos += snprintk(line_buf + pos, MAX_LINE_BUF - pos, "TEMP_BATCH:%d",patient_id);
+            pos += snprintk(line_buf + pos, MAX_LINE_BUF - pos, "TEMP_BATCH:%d", patient_id);
             pos += snprintk(line_buf + pos, MAX_LINE_BUF - pos,
                             "#%llu,%d,%d",
                             (unsigned long long)temp.timestamp_ms,
-                            temp.temperature_c,
-                            (int)temp.battery_pct);
+                            temp.temperature_c, (int)temp.battery_pct);
             line_buf[pos] = '\0';
-            printk("%s\n",line_buf);
-            size_t line_len = strlen(line_buf);
+            printk("%s\n", line_buf);
 
+            enclen = encryptandbase64line(line_buf, encb64, sizeof(encb64));
+            if (enclen <= 0) {
+                printk("[BLE_TX] encryption failed, fallback to plaintext\n");
+                strncpy(encb64, line_buf, sizeof(encb64)-1);
+                encb64[sizeof(encb64)-1] = 0;
+                enclen = strlen(encb64);
+            }
             offset = 0;
-            while (offset < line_len) {
-                chunk_len = MIN(max_payload_len, line_len - offset);
+            while (offset < enclen) {
+                chunk_len = MIN(max_payload_len, enclen - offset);
                 tries = 0;
                 while (tries < 5) {
-                    rc = bt_gatt_notify(current_conn, attr, line_buf + offset, chunk_len);
+                    rc = bt_gatt_notify(current_conn, attr, encb64 + offset, chunk_len);
                     if (rc == 0) break;
-                    if (rc == -EAGAIN) {
-                        tries++;
-                        k_msleep(5);
-                        continue;
-                    }
+                    if (rc == -EAGAIN) { tries++; k_msleep(5); continue; }
                     printk("[BLE_TX] notify failed (%s) rc=%d\n", path, rc);
-                    fs_close(&file);
-                    return rc;
+                    fs_close(&file); return rc;
                 }
-                offset += chunk_len;
-                k_msleep(2);
+                offset += chunk_len; k_msleep(2);
             }
         }
     }
-
     fs_close(&file);
     printk("[BLE_TX] Completed streaming file: %s\n", path);
     return 0;
 }
 
-
 void ble_tx_thread(void *p1, void *p2, void *p3)
 {
     printk("[THREAD] ble_tx_thread started\n");
-
-    /* Wait to allow client connection and notifications */
     k_msleep(500);
-
     int rc;
-
     rc = stream_file_over_ble(LFS_MOUNT_POINT "/ppg_raw.dat", ppg_char_attr, &notify_enabled_ppg);
     if (rc) printk("[BLE_TX] notify failed /lfs/ppg_raw.dat rc=%d\n", rc);
-
     rc = stream_file_over_ble(LFS_MOUNT_POINT "/accel_raw.dat", accel_char_attr, &notify_enabled_accel);
     if (rc) printk("[BLE_TX] notify failed /lfs/accel_raw.dat rc=%d\n", rc);
-
     rc = stream_file_over_ble(LFS_MOUNT_POINT "/temp_raw.dat", temp_char_attr, &notify_enabled_temp);
     if (rc) printk("[BLE_TX] notify failed /lfs/temp_raw.dat rc=%d\n", rc);
-
     send_ack_to_mobile("1#0");
     k_sem_give(&ble_done_sem);
     printk("[BLE_TX] All files streamed. Exiting Thread\n");
-
     return;
 }
-
 
 /* main */
 int main(void)
 {
     printk("\n********* BOOTING ADPD144RI BLE SENSOR DEMO *********\n");
     k_mutex_init(&notify_buf_mutex);
-
     memset(sensor_notify_buf_ppg, 0, sizeof(sensor_notify_buf_ppg));
     memset(sensor_notify_buf_temp, 0, sizeof(sensor_notify_buf_temp));
     memset(sensor_notify_buf_accel, 0, sizeof(sensor_notify_buf_accel));
-
-    /* bind flash device (driver provided by devicetree / board) */
     flash_dev = device_get_binding("w25q16");
     if (!flash_dev) {
         LOG_ERR("Failed to bind flash device");
         return -ENODEV;
     }
-
-    // /* Erase entire external flash (2MB) before formatting/mounting */
-    // LOG_INF("Erasing entire external flash...");
-    // int rc = flash_erase(flash_dev, 0, 512 * 4096);
-    // if (rc < 0) {
-    //     LOG_ERR("Flash erase failed [%d]", rc);
-    //     return rc;
-    // }
-    // LOG_INF("Erase completed.");
-
-    /* --- Inject runtime lfs config & buffers into Zephyr fs_littlefs struct --- */
+    /* Erase entire external flash (2MB) before formatting/mounting */
+    LOG_INF("Erasing entire external flash...");
+    int rc = flash_erase(flash_dev, 0, 512 * 4096);
+    if (rc < 0) {
+        LOG_ERR("Flash erase failed [%d]", rc);
+        return rc;
+    }
+    LOG_INF("Erase completed.");
     littlefs_data.cfg = littlefs_cfg;
     littlefs_data.read_buffer = read_buffer;
     littlefs_data.prog_buffer = prog_buffer;
     memcpy(littlefs_data.lookahead_buffer, lookahead_buffer, sizeof(lookahead_buffer));
-
-    /* Now mount using Zephyr API (fs_mount) — wrapper will use our cfg */
-    int rc = fs_mount(&littlefs_mnt);
+    rc = fs_mount(&littlefs_mnt);
     if (rc < 0) {
         LOG_ERR("Failed to mount LittleFS [%d]", rc);
         return rc;
     }
     LOG_INF("Mounted LittleFS at %s", LFS_MOUNT_POINT);
-
-    /* Print storage info right after mounting */
     check_storage_usage();
-
+    if (initpsaandkey() != 0) {
+        printk("[CRYPTO] init failed, continuing without encryption\n");
+        // You may choose to abort here if crypto is mandatory
+    }
     int err = bt_enable(bt_ready);
     printk("[MAIN] Called bt_enable(), returned %d\n", err);
-    if (err) {
-        printk("[BLE] Bluetooth init failed (err %d)\n", err);
-    }
-
+    if (err) { printk("[BLE] Bluetooth init failed (err %d)\n", err); }
     k_work_init(&ble_disconnect_work, ble_disconnect_work_handler);
-
-    
-    // GPIO high
-    gpio_high();
-
-    // WS2812 init
-    ws2812_init();
-    k_msleep(15);
-    ws2812_set_color(&GREEN);
-
-    // Button init
-    if (button_init() != 0) {
-        printk("[INIT] Button init failed\n");
-    }
-
-    // Setup charging interrupt here
+    gpio_high(); ws2812_init(); k_msleep(15); ws2812_set_color(&GREEN);
+    if (button_init() != 0) { printk("[INIT] Button init failed\n"); }
     setup_charging_interrupt();
-
     printk("[INIT] LED, Button, GPIO init done\n");
 
     while(1){
         k_thread_create(&sensor_thread_data, sensor_stack,
-                    K_THREAD_STACK_SIZEOF(sensor_stack),
-                    (k_thread_entry_t)sensor_thread,
-                    NULL, NULL, NULL,
-                    5, 0, K_NO_WAIT);
-                    
+                        K_THREAD_STACK_SIZEOF(sensor_stack),
+                        (k_thread_entry_t)sensor_thread,
+                        NULL, NULL, NULL, 5, 0, K_NO_WAIT);
         k_thread_create(&printer_thread_data, printer_stack,
-                    K_THREAD_STACK_SIZEOF(printer_stack),
-                    (k_thread_entry_t)printer_thread,
-                    NULL, NULL, NULL,
-                    5, 0, K_NO_WAIT);
+                        K_THREAD_STACK_SIZEOF(printer_stack),
+                        (k_thread_entry_t)printer_thread,
+                        NULL, NULL, NULL, 5, 0, K_NO_WAIT);
 
-        /* Wait for printer to signal completion (writing finished) */
         k_sem_take(&done_sem, K_FOREVER);
-
-        /* Print storage info after completion */
         LOG_INF("Final storage snapshot after collection & writes:");
         check_storage_usage();
-
-        /* Start BLE transmit thread AFTER printer completes */
         k_thread_create(&ble_tx_thread_data, ble_tx_stack,
-                    K_THREAD_STACK_SIZEOF(ble_tx_stack),
-                    (k_thread_entry_t)ble_tx_thread,
-                    NULL, NULL, NULL,
-                    5, 0, K_NO_WAIT);
-
-                    
+                        K_THREAD_STACK_SIZEOF(ble_tx_stack),
+                        (k_thread_entry_t)ble_tx_thread,
+                        NULL, NULL, NULL, 5, 0, K_NO_WAIT);
         k_sem_take(&ble_done_sem, K_FOREVER);
-
         int ret = 0;
-      
         ret = pm_device_action_run(i2c_dev, PM_DEVICE_ACTION_SUSPEND);
         printk("i2c suspend ret = %d\n", ret);
         ret = pm_device_action_run(flash_dev, PM_DEVICE_ACTION_SUSPEND);
         printk("flash suspend ret = %d\n", ret);
-
         rtc2_set_alarm(WAKEUP_INTERVAL_MS);
         printk("Going into sleep\n");
-
-        while (!rtc2_alarm_triggered()) {
-            __SEV();
-            __WFE();
-            __WFE();
+        while (!rtc2_alarm_triggered()) { 
+            __SEV(); 
+            __WFE(); 
+            __WFE(); 
         }
-
         ret = pm_device_action_run(i2c_dev, PM_DEVICE_ACTION_RESUME);
         printk("i2c resumed ret = %d\n", ret);
         ret = pm_device_action_run(flash_dev, PM_DEVICE_ACTION_RESUME);
         printk("flash resumed ret = %d\n", ret);
-    
-
         k_msleep(100);
-
     }
-
     return 0;
-
 }
-
