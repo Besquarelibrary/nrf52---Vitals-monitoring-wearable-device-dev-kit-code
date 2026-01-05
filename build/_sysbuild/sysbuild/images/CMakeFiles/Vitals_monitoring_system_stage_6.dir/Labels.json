@@ -1,0 +1,43 @@
+{
+	"sources" : 
+	[
+		{
+			"file" : "C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system_stage_6/build/_sysbuild/sysbuild/images/CMakeFiles/Vitals_monitoring_system_stage_6"
+		},
+		{
+			"file" : "C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system_stage_6/build/_sysbuild/sysbuild/images/CMakeFiles/Vitals_monitoring_system_stage_6.rule"
+		},
+		{
+			"file" : "C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system_stage_6/build/_sysbuild/sysbuild/images/CMakeFiles/Vitals_monitoring_system_stage_6-complete.rule"
+		},
+		{
+			"file" : "C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system_stage_6/build/_sysbuild/sysbuild/images/Vitals_monitoring_system_stage_6-prefix/src/Vitals_monitoring_system_stage_6-stamp/Vitals_monitoring_system_stage_6-build.rule"
+		},
+		{
+			"file" : "C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system_stage_6/build/_sysbuild/sysbuild/images/Vitals_monitoring_system_stage_6-prefix/src/Vitals_monitoring_system_stage_6-stamp/Vitals_monitoring_system_stage_6-configure.rule"
+		},
+		{
+			"file" : "C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system_stage_6/build/_sysbuild/sysbuild/images/Vitals_monitoring_system_stage_6-prefix/src/Vitals_monitoring_system_stage_6-stamp/Vitals_monitoring_system_stage_6-download.rule"
+		},
+		{
+			"file" : "C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system_stage_6/build/_sysbuild/sysbuild/images/Vitals_monitoring_system_stage_6-prefix/src/Vitals_monitoring_system_stage_6-stamp/Vitals_monitoring_system_stage_6-install.rule"
+		},
+		{
+			"file" : "C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system_stage_6/build/_sysbuild/sysbuild/images/Vitals_monitoring_system_stage_6-prefix/src/Vitals_monitoring_system_stage_6-stamp/Vitals_monitoring_system_stage_6-mkdir.rule"
+		},
+		{
+			"file" : "C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system_stage_6/build/_sysbuild/sysbuild/images/Vitals_monitoring_system_stage_6-prefix/src/Vitals_monitoring_system_stage_6-stamp/Vitals_monitoring_system_stage_6-patch.rule"
+		},
+		{
+			"file" : "C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system_stage_6/build/_sysbuild/sysbuild/images/Vitals_monitoring_system_stage_6-prefix/src/Vitals_monitoring_system_stage_6-stamp/Vitals_monitoring_system_stage_6-update.rule"
+		}
+	],
+	"target" : 
+	{
+		"labels" : 
+		[
+			"Vitals_monitoring_system_stage_6"
+		],
+		"name" : "Vitals_monitoring_system_stage_6"
+	}
+}

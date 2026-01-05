@@ -1,7 +1,7 @@
-default: Vitals_monitoring_system
-build_dir: C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system/build
+default: Vitals_monitoring_system_stage_6
+build_dir: C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system_stage_6/build
 domains:
-  - name: Vitals_monitoring_system
-    build_dir: C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system/build/Vitals_monitoring_system
+  - name: Vitals_monitoring_system_stage_6
+    build_dir: C:/ncs/v2.9.1/nrf/samples/Vitals_monitoring_system_stage_6/build/Vitals_monitoring_system_stage_6
 flash_order:
-  - Vitals_monitoring_system
+  - Vitals_monitoring_system_stage_6

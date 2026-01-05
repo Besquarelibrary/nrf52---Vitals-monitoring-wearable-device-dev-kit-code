@@ -57,12 +57,6 @@ void rtc2_init(uint32_t unix_time) {
            RTC2_PRESCALER, unix_time);
 }
 
-// uint64_t get_timestamp_ms(void) {
-//     uint32_t ticks = NRF_RTC2->COUNTER;
-//     uint64_t ms = ((uint64_t)ticks * 1000UL) / RTC_TICKS_PER_SEC;
-//     return ((uint64_t)UNIX_TIME_START * 1000UL) + ms;
-// }
-
 /*This function returns the current timestamp in milliseconds based on the number of ticks from the RTC2 hardware counter.
 
 It calculates the elapsed time since a defined starting point (UNIX_TIME_START) and adds the milliseconds computed from the counter ticks.*/
